@@ -1,5 +1,6 @@
 local QBX = exports.qbx_core
 local playerData = QBX:GetPlayerData()
+local weaponAttachments = {} -- Store weapon attachments
 
 -- Update player data when it changes
 RegisterNetEvent('QBCore:Client:OnPlayerLoaded', function()
@@ -79,6 +80,37 @@ local function HasAttachmentItem(itemName)
     return exports.ox_inventory:GetItemCount(itemName) > 0
 end
 
+-- Save weapon attachments when weapon is equipped
+local function SaveWeaponAttachments(weaponHash)
+    local ped = PlayerPedId()
+    if not HasPedGotWeapon(ped, GetHashKey(weaponHash), false) then return end
+    
+    weaponAttachments[weaponHash] = {}
+    local weaponData = Config.WeaponAttachments[weaponHash]
+    
+    if weaponData then
+        for _, attachment in ipairs(weaponData.attachments) do
+            if HasPedGotWeaponComponent(ped, GetHashKey(weaponHash), GetHashKey(attachment.component)) then
+                table.insert(weaponAttachments[weaponHash], attachment.component)
+            end
+        end
+    end
+end
+
+-- Restore weapon attachments when weapon is equipped
+local function RestoreWeaponAttachments(weaponHash)
+    local ped = PlayerPedId()
+    if not HasPedGotWeapon(ped, GetHashKey(weaponHash), false) then return end
+    
+    if weaponAttachments[weaponHash] then
+        for _, componentHash in ipairs(weaponAttachments[weaponHash]) do
+            if not HasPedGotWeaponComponent(ped, GetHashKey(weaponHash), GetHashKey(componentHash)) then
+                GiveWeaponComponentToPed(ped, GetHashKey(weaponHash), GetHashKey(componentHash))
+            end
+        end
+    end
+end
+
 -- Check if weapon already has the attachment (check equipped weapon only if player has it equipped)
 local function WeaponHasAttachment(weaponHash, componentHash)
     local ped = PlayerPedId()
@@ -88,7 +120,15 @@ local function WeaponHasAttachment(weaponHash, componentHash)
         return HasPedGotWeaponComponent(ped, GetHashKey(weaponHash), GetHashKey(componentHash))
     end
     
-    -- If weapon is not equipped, we can't check attachments
+    -- If weapon is not equipped, check saved attachments
+    if weaponAttachments[weaponHash] then
+        for _, savedComponent in ipairs(weaponAttachments[weaponHash]) do
+            if savedComponent == componentHash then
+                return true
+            end
+        end
+    end
+    
     return false
 end
 
@@ -238,7 +278,25 @@ end)
 RegisterNetEvent('zab_attachments:client:attachmentInstalled', function(weaponHash, componentHash)
     local ped = PlayerPedId()
     
-    -- Make sure the weapon is equipped before applying component
+    -- Add to saved attachments
+    if not weaponAttachments[weaponHash] then
+        weaponAttachments[weaponHash] = {}
+    end
+    
+    -- Check if attachment is already saved
+    local alreadySaved = false
+    for _, savedComponent in ipairs(weaponAttachments[weaponHash]) do
+        if savedComponent == componentHash then
+            alreadySaved = true
+            break
+        end
+    end
+    
+    if not alreadySaved then
+        table.insert(weaponAttachments[weaponHash], componentHash)
+    end
+    
+    -- Apply if weapon is equipped
     if HasPedGotWeapon(ped, GetHashKey(weaponHash), false) then
         GiveWeaponComponentToPed(ped, GetHashKey(weaponHash), GetHashKey(componentHash))
         
@@ -278,6 +336,18 @@ end)
 
 RegisterNetEvent('zab_attachments:client:attachmentRemoved', function(weaponHash, componentHash)
     local ped = PlayerPedId()
+    
+    -- Remove from saved attachments
+    if weaponAttachments[weaponHash] then
+        for i, savedComponent in ipairs(weaponAttachments[weaponHash]) do
+            if savedComponent == componentHash then
+                table.remove(weaponAttachments[weaponHash], i)
+                break
+            end
+        end
+    end
+    
+    -- Remove from weapon if equipped
     RemoveWeaponComponentFromPed(ped, GetHashKey(weaponHash), GetHashKey(componentHash))
     
     lib.notify({
@@ -303,6 +373,43 @@ RegisterNetEvent('zab_attachments:client:attachmentRemoved', function(weaponHash
                 break
             end
         end
+    end
+end)
+
+-- Weapon attachment persistence system
+local currentWeapon = nil
+CreateThread(function()
+    while true do
+        local ped = PlayerPedId()
+        local weapon = GetSelectedPedWeapon(ped)
+        
+        -- Check if weapon changed
+        if weapon ~= currentWeapon then
+            -- Save attachments for previous weapon
+            if currentWeapon and currentWeapon ~= GetHashKey('WEAPON_UNARMED') then
+                for weaponHash, _ in pairs(Config.WeaponAttachments) do
+                    if GetHashKey(weaponHash) == currentWeapon then
+                        SaveWeaponAttachments(weaponHash)
+                        break
+                    end
+                end
+            end
+            
+            -- Restore attachments for new weapon
+            if weapon and weapon ~= GetHashKey('WEAPON_UNARMED') then
+                Wait(100) -- Small delay to ensure weapon is fully equipped
+                for weaponHash, _ in pairs(Config.WeaponAttachments) do
+                    if GetHashKey(weaponHash) == weapon then
+                        RestoreWeaponAttachments(weaponHash)
+                        break
+                    end
+                end
+            end
+            
+            currentWeapon = weapon
+        end
+        
+        Wait(500) -- Check every 500ms
     end
 end)
 
